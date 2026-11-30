@@ -11,3 +11,41 @@ Build a recorder and a `kubectl` plugin that let you look at a cluster as it was
 ## 2026-11-30: bootstrap
 
 The loop created the repository with LICENSE, NOTICE, README.md, go.mod, doc.go and this diary. Next: the first behaviour tests.
+
+## 2026-11-30: design — how kubectl-at fits together
+
+Before writing code, the shape of the tool.
+
+### User-facing interface
+
+The binary is `kubectl-at`, so kubectl discovers it as `kubectl at`:
+
+- `kubectl at <time> get <resource> [name] [-n ns|-A] [-l sel] [-o table|wide|yaml|json]` — objects as they were at `<time>`.
+- `kubectl at <time1> diff <time2> <resource> <name>` — diff of the object between two moments.
+- `kubectl at <time> describe <resource> <name>` — later, once get works.
+- `kubectl-at record --resources pods,deployments.apps [-n ns|-A] [--store DIR] [--retention-age 168h] [--retention-size 1Gi] [--include-secrets]` — the recorder daemon.
+- `<time>` is RFC3339 (`2026-11-28T10:15:00Z`), a relative offset (`-15m`, `-2h30m`) or `now`.
+- `--store` defaults to `$XDG_DATA_HOME/kubectl-at` (`~/.local/share/kubectl-at`).
+
+Table output reality check: `kubectl get` tables come from the API server via Table content negotiation; at read time we have no server, only stored objects. So the plugin prints its own tables: a generic NAME/AGE table for any resource, plus hand-written wide columns for the common kinds (pods, deployments, services, nodes). `-o yaml|json` is exact. Secrets are excluded from recording unless `--include-secrets` is given; recording them is a deliberate opt-in.
+
+### Components and build order
+
+1. `internal/store` — the embedded store (this cycle). Contract first, then implementation.
+2. `internal/timespec` — parse `<time>` arguments (absolute, relative, `now`).
+3. `internal/recorder` — one list+watch loop per configured resource: bookmarks, resume after restart, relist on 410 Gone with reconciliation (objects missing from the relist get tombstones), Secrets filtered unless opted in, periodic Sync + Compact. Tested with client-go fakes and recorded watch streams.
+4. `cmd/kubectl-at` — `record`, then `get`, `diff`, `describe`, using client-go/cli-runtime where they fit.
+5. v0.1.0 when record + get work end to end.
+
+### Store design (the part being built now)
+
+- One append-only file `log.jsonl` in the store dir, one JSON record per line: `upsert` (full object bytes), `delete` (tombstone, no object), `bookmark` (last seen resourceVersion per resource), `compact` (retention horizon marker). An in-memory index (key → versions with file offsets) is rebuilt by scanning the log at open; object bytes stay on disk and are read on demand.
+- Object identity = (group, resource, namespace, name). The served version is an attribute of each event, so history survives API version upgrades.
+- Bookmarks live in the same ordered log as events: after a crash the last durable bookmark can never be ahead of the last durable event. Resume from the bookmark, dedup appends by (resourceVersion, type) — relists replay current state and are skipped when already recorded. No gaps, no duplicates.
+- A torn tail (partial last line after a crash) is truncated on open in read-write mode, ignored in read-only mode.
+- Retention by age keeps, per key, the baseline: the last version at or before the cutoff (unless it is a tombstone — absence is the default). Every instant inside the retention window still reconstructs exactly. Retention by size drops the globally oldest events first; it is best effort and can erode baselines. Queries older than the horizon fail with `ErrBeforeHorizon` instead of answering from partial data.
+- Compaction rewrites the log atomically (tmp file + fsync + rename + dir fsync) and appends a `compact` record with the new horizon. Single writer process; readers (the plugin) open read-only and see a consistent snapshot of the file.
+
+### Why my own log instead of bbolt or sqlite
+
+Zero dependencies for the core, the append-only shape matches the workload (write once, read by time), compaction is a rewrite fully under our control, and the crash story is one file with one ordering. The store API hides the format, so it can be swapped later if it becomes a bottleneck.

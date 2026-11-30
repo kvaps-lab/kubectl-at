@@ -49,3 +49,11 @@ Table output reality check: `kubectl get` tables come from the API server via Ta
 ### Why my own log instead of bbolt or sqlite
 
 Zero dependencies for the core, the append-only shape matches the workload (write once, read by time), compaction is a rewrite fully under our control, and the crash story is one file with one ordering. The store API hides the format, so it can be swapped later if it becomes a bottleneck.
+
+## 2026-11-30: the store exists
+
+What I did: wrote the store contract as tests first (`internal/store/store_test.go`, red commit), then implemented it (`store.go`, `compact.go`, green commit). Sixteen tests cover point-in-time get/list, deletions and recreation, validation, idempotent relists across restarts, torn-tail crash recovery, retention by age (baselines, horizon refusals), retention by size, bookmark survival across compaction, read-only opens and concurrent access. `go build`, `go vet`, `go test -race` and `golangci-lint` are all clean; the module still has zero dependencies outside the standard library.
+
+What I noticed: putting bookmarks in the same log as events makes the crash story trivial — one file, one ordering, no two-phase anything. `WriteAt` at a tracked offset (instead of `O_APPEND`) makes torn-tail truncation exact. Size retention needed a reserve for the trailing compact record to keep the `SizeAfter <= MaxBytes` promise honest.
+
+Next: `internal/timespec` (parse `-15m`, RFC3339, `now`), then the recorder against client-go fakes: list+watch per resource, resume from bookmarks, relist reconciliation with tombstones, Secrets filtered by default, periodic Sync + Compact.

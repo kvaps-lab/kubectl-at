@@ -350,6 +350,27 @@ func TestAppendIdempotentRelist(t *testing.T) {
 	}
 }
 
+func TestOutOfOrderAppends(t *testing.T) {
+	s := mustOpen(t, t.TempDir())
+	defer closeStore(t, s)
+
+	// A late-recorded event with an earlier timestamp is indexed in time
+	// order, not append order.
+	mustAppend(t, s, upsertEvent(pods, "web", "p1", "2", "2026-11-28T11:00:00Z"))
+	mustAppend(t, s, upsertEvent(pods, "web", "p1", "1", "2026-11-28T10:00:00Z"))
+	mustAppend(t, s, upsertEvent(pods, "web", "p1", "3", "2026-11-28T12:00:00Z"))
+
+	for ts, wantRV := range map[string]string{
+		"2026-11-28T10:30:00Z": "1",
+		"2026-11-28T11:30:00Z": "2",
+		"2026-11-28T12:30:00Z": "3",
+	} {
+		if ev := mustGetAt(t, s, pods, "web", "p1", at(ts)); ev.ResourceVersion != wantRV {
+			t.Errorf("GetAt(%s): rv = %q, want %q", ts, ev.ResourceVersion, wantRV)
+		}
+	}
+}
+
 func TestRestartNoGaps(t *testing.T) {
 	dir := t.TempDir()
 	s := mustOpen(t, dir)

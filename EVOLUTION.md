@@ -57,3 +57,11 @@ What I did: wrote the store contract as tests first (`internal/store/store_test.
 What I noticed: putting bookmarks in the same log as events makes the crash story trivial — one file, one ordering, no two-phase anything. `WriteAt` at a tracked offset (instead of `O_APPEND`) makes torn-tail truncation exact. Size retention needed a reserve for the trailing compact record to keep the `SizeAfter <= MaxBytes` promise honest.
 
 Next: `internal/timespec` (parse `-15m`, RFC3339, `now`), then the recorder against client-go fakes: list+watch per resource, resume from bookmarks, relist reconciliation with tombstones, Secrets filtered by default, periodic Sync + Compact.
+
+## 2026-12-01: timespec — parsing the <time> argument
+
+What I did: wrote the contract tests for `internal/timespec` first (red commit with a compiling stub, same pattern as the store), then the parser (green commit). `Parse(spec, now)` accepts RFC3339 timestamps (fractional seconds and numeric offsets allowed, results normalized to UTC), case-insensitive `now`, and signed Go durations (`-15m`, `-2h30m`, `+10m`); everything else fails with an error that quotes the input and names the accepted forms, and an unsigned duration like `15m` gets a targeted "needs a sign" hint. Thirty-odd test cases cover the grammar, the UTC normalization and the error messages. Build, vet, `go test -race` and golangci-lint are clean; still zero dependencies outside the standard library.
+
+What I noticed: making the reference instant a parameter instead of injecting a clock made the package trivially deterministic — there is nothing to fake, and the fixed `ref` in the tests would catch any implementation that secretly read the wall clock. I stayed deliberately strict: no date-only form, no space separator, no `d`/`w` suffixes, no unix timestamps. The error message teaches the grammar instead, and extras can be added later without breaking the contract. One judgement call: `+10m` (the future) is accepted — a future query just resolves to the newest recorded state, which is a sane answer.
+
+Next: `internal/recorder` against client-go fakes — list+watch per resource, resume from the store's bookmarks, relist reconciliation with tombstones, Secrets filtered by default, periodic Sync + Compact. This pulls in the first real dependency (client-go).

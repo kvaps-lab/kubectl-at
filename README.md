@@ -5,6 +5,7 @@ kubectl plugin and recorder to view Kubernetes objects as they were at a past mo
 Status: early work, not usable yet. What exists today:
 
 - `internal/store` — the embedded point-in-time store: an append-only log with point-in-time get/list, deletions, retention by age and size, per-resource bookmarks for gapless restarts, crash recovery and read-only snapshots. Covered by contract tests that need no cluster.
+- `internal/timespec` — the `<time>` argument grammar: RFC3339 timestamps (normalized to UTC), signed offsets like `-15m`, and `now`.
 
 Not yet: the recorder, the `kubectl at` commands.
 
